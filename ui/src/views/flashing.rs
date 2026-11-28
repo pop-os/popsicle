@@ -18,11 +18,7 @@ use cosmic::{
     theme::spacing,
     widget,
 };
-use futures::{
-    executor,
-    future::{AbortHandle, AbortRegistration, Abortable},
-};
-use popsicle::{Progress, Task as CopyTask};
+use popsicle::{Progress, process};
 use udisks2::{Client, zbus::Variant};
 
 use crate::{
@@ -68,9 +64,7 @@ struct DeviceProgress {
 }
 
 impl Progress for DeviceProgress {
-    type Device = ();
-
-    fn message(&mut self, _device: &(), kind: &str, message: &str) {
+    fn message(&mut self, kind: &str, message: &str) {
         if kind == "E" {
             self.shared.errors.lock().unwrap()[self.id] = Some(message.to_string());
         }
@@ -98,7 +92,7 @@ struct Run {
     devices: Vec<Arc<DiskDevice>>,
     image_size: u64,
     shared: Arc<Shared>,
-    abort: AbortHandle,
+    cancel: Arc<AtomicBool>,
     states: Vec<DeviceState>,
 }
 
@@ -165,18 +159,18 @@ impl FlashingView {
             errors: Mutex::new(vec![None; count]),
         });
 
-        let (abort, registration) = AbortHandle::new_pair();
+        let cancel = Arc::new(AtomicBool::new(false));
 
         self.run = Some(Run {
             devices: devices.clone(),
             image_size,
             shared: shared.clone(),
-            abort,
+            cancel: cancel.clone(),
             states: (0..count).map(|_| DeviceState::default()).collect(),
         });
 
         cosmic::task::future(async move {
-            let outcome = flash(&image, &devices, &shared, registration).await;
+            let outcome = flash(&image, &devices, &shared, cancel).await;
 
             Message::Finished { generation, outcome }
         })
@@ -186,7 +180,7 @@ impl FlashingView {
     /// Stop an in-progress run. Safe to call when idle.
     pub fn cancel(&mut self) {
         if let Some(run) = self.run.take() {
-            run.abort.abort();
+            run.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -283,9 +277,9 @@ async fn flash(
     image: &Path,
     devices: &[Arc<DiskDevice>],
     shared: &Arc<Shared>,
-    registration: AbortRegistration,
+    cancel: Arc<AtomicBool>,
 ) -> Result<FlashOutcome, String> {
-    let copy = write_all(image, devices, shared, registration).await;
+    let copy = write_all(image, devices, shared, cancel).await;
 
     let error = copy.err().map(|e| format!("{e:#}"));
 
@@ -313,7 +307,7 @@ async fn write_all(
     image: &Path,
     devices: &[Arc<DiskDevice>],
     shared: &Arc<Shared>,
-    registration: AbortRegistration,
+    cancel: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let source = File::open(image).context("failed to open the image")?;
     let client = devices::client().await?;
@@ -326,15 +320,11 @@ async fn write_all(
         }
     }
 
-    let mut task = CopyTask::new(source.into(), false);
-    let mut opened = 0;
+    let mut targets = Vec::new();
 
     for (id, device) in devices.iter().enumerate() {
         match udisks_open(client, &device.path).await {
-            Ok(file) => {
-                task.subscribe(file.into(), (), DeviceProgress { shared: shared.clone(), id });
-                opened += 1;
-            }
+            Ok(file) => targets.push((file, DeviceProgress { shared: shared.clone(), id })),
             Err(why) => {
                 shared.errors.lock().unwrap()[id] = Some(format!("{why:#}"));
                 shared.finished[id].store(true, Ordering::Relaxed);
@@ -342,14 +332,11 @@ async fn write_all(
         }
     }
 
-    anyhow::ensure!(opened > 0, "none of the selected drives could be opened");
+    anyhow::ensure!(!targets.is_empty(), "none of the selected drives could be opened");
 
-    let mut bucket = vec![0u8; 64 * 1024];
-
-    match executor::block_on(Abortable::new(task.process(&mut bucket), registration)) {
-        Ok(result) => result,
-        Err(_aborted) => anyhow::bail!("cancelled"),
-    }
+    tokio::task::spawn_blocking(move || process(&source, targets, &cancel, false))
+        .await
+        .context("the flashing thread panicked")?
 }
 
 type UDisksOptions = HashMap<&'static str, Variant<'static>>;
@@ -380,7 +367,7 @@ async fn udisks_open(client: &Client, dbus_path: &str) -> anyhow::Result<File> {
     let block = client.object(dbus_path)?.block().await?;
 
     let mut options = UDisksOptions::new();
-    options.insert("flags", Variant::from(libc::O_SYNC));
+    options.insert("flags", Variant::from(libc::O_DIRECT));
 
     let fd = tokio::time::timeout(DBUS_TIMEOUT, block.open_device("rw", options)).await??;
 

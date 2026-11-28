@@ -1,143 +1,137 @@
 use anyhow::Context;
-use async_fs::File;
-use futures::{StreamExt, io::AsyncSeekExt};
-use srmw::*;
-use std::{collections::HashMap, io::SeekFrom, time::Instant};
+use std::{
+    fs::File,
+    io::{Seek, SeekFrom},
+    os::unix::fs::FileExt,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+/// Alignment for `O_DIRECT`
+const ALIGN: usize = 4096;
+const CHUNK: usize = 1024 * 1024;
 
 pub trait Progress {
-    type Device;
-    fn message(&mut self, device: &Self::Device, kind: &str, message: &str);
+    fn message(&mut self, kind: &str, message: &str);
     fn finish(&mut self);
     fn set(&mut self, value: u64);
 }
 
-#[derive(new)]
-pub struct Task<P: Progress> {
-    image: File,
-
-    #[new(default)]
-    pub writer: MultiWriter<File>,
-
-    #[new(default)]
-    pub state: HashMap<usize, (P::Device, P)>,
-
-    #[new(value = "125")]
-    pub millis_between: u64,
-
-    check: bool,
+struct Target<P: Progress> {
+    file: File,
+    progress: P,
 }
 
-impl<P: Progress> Task<P> {
-    /// Performs the asynchronous USB device flashing.
-    pub async fn process(mut self, buf: &mut [u8]) -> anyhow::Result<()> {
-        self.copy(buf).await.context("failed to copy ISO")?;
+#[derive(Clone, Copy)]
+struct Job<'a> {
+    image: &'a File,
+    image_size: u64,
+    cancel: &'a AtomicBool,
+    validate: bool,
+}
 
-        if self.check {
-            self.seek().await.context("failed to seek devices to start")?;
-            self.validate(buf).await.context("validation error")?;
+/// Performs the USB device flashing.
+pub fn process<P: Progress + Send>(
+    image: &File,
+    targets: impl IntoIterator<Item = (File, P)>,
+    cancel: &AtomicBool,
+    validate: bool,
+) -> anyhow::Result<()> {
+    let image_size = image.metadata().context("failed to read the image metadata")?.len();
+    let job = Job { image, image_size, cancel, validate };
+
+    let results = std::thread::scope(|scope| {
+        let handles = targets
+            .into_iter()
+            .map(|(file, progress)| scope.spawn(move || Target { file, progress }.run(job)))
+            .collect::<Vec<_>>();
+
+        handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+    });
+
+    if cancel.load(Ordering::Relaxed) {
+        anyhow::bail!("cancelled");
+    }
+
+    anyhow::ensure!(results.iter().any(Result::is_ok), "no writers left");
+    Ok(())
+}
+
+impl<P: Progress> Target<P> {
+    fn run(mut self, job: Job) -> anyhow::Result<()> {
+        let result = self.flash(&job);
+        match &result {
+            Ok(()) => self.progress.finish(),
+            Err(_) if job.cancel.load(Ordering::Relaxed) => (),
+            Err(why) => {
+                self.progress.message("E", &format!("{why:#}"));
+                self.progress.finish();
+            }
         }
+        result
+    }
 
-        for (_, pb) in self.state.values_mut() {
-            pb.finish();
+    fn flash(&mut self, job: &Job) -> anyhow::Result<()> {
+        let dev_size = self.file.seek(SeekFrom::End(0)).context("failed to get the drive size")?;
+        let needed = job.image_size.next_multiple_of(ALIGN as u64);
+        anyhow::ensure!(dev_size >= needed, "the drive is smaller than the image");
+
+        // O_DIRECT requires aligned buffers
+        let mut raw = vec![0u8; CHUNK + ALIGN];
+        let start = raw.as_ptr().align_offset(ALIGN);
+        let buf = &mut raw[start..start + CHUNK];
+
+        self.for_each_chunk(job, |file, offset, want, len| {
+            job.image
+                .read_exact_at(&mut buf[..want], offset)
+                .context("error reading from source")?;
+            // Pad the last chunk with zeros up to the align boundary
+            buf[want..len].fill(0);
+            file.write_all_at(&buf[..len], offset)?;
+            Ok(())
+        })?;
+        self.file.sync_all()?;
+
+        if job.validate {
+            self.progress.set(0);
+            self.progress.message("V", "");
+            let mut expected = vec![0u8; CHUNK];
+            self.for_each_chunk(job, |file, offset, want, len| {
+                job.image
+                    .read_exact_at(&mut expected[..want], offset)
+                    .context("error reading from source")?;
+                file.read_exact_at(&mut buf[..len], offset)?;
+                anyhow::ensure!(
+                    expected[..want] == buf[..want],
+                    "mismatch between source and copy"
+                );
+                Ok(())
+            })?;
         }
 
         Ok(())
     }
 
-    pub fn subscribe(&mut self, file: File, device: P::Device, progress: P) -> &mut Self {
-        let entity = self.writer.insert(file);
-        self.state.insert(entity, (device, progress));
-        self
-    }
-
-    async fn copy(&mut self, buf: &mut [u8]) -> anyhow::Result<()> {
-        let mut stream = self.writer.copy(&mut self.image, buf);
-        let mut total = 0;
+    fn for_each_chunk(
+        &mut self,
+        job: &Job,
+        mut f: impl FnMut(&File, u64, usize, usize) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let mut last = Instant::now();
-        while let Some(event) = stream.next().await {
-            match event {
-                CopyEvent::Progress(written) => {
-                    total += written as u64;
-                    let now = Instant::now();
-                    if now.duration_since(last).as_millis() > self.millis_between as u128 {
-                        last = now;
-                        for (_, pb) in self.state.values_mut() {
-                            pb.set(total);
-                        }
-                    }
-                }
-                CopyEvent::Failure(entity, why) => {
-                    let (device, mut pb) = self.state.remove(&entity).expect("missing entity");
-                    pb.message(&device, "E", &format!("{}", why));
-                    pb.finish();
-                }
-                CopyEvent::SourceFailure(why) => {
-                    for (device, pb) in self.state.values_mut() {
-                        pb.message(device, "E", &format!("{}", why));
-                        pb.finish();
-                    }
+        let mut offset = 0;
 
-                    return Err(why).context("error reading from source");
-                }
-                CopyEvent::NoWriters => return Err(anyhow!("no writers left")),
+        while offset < job.image_size {
+            anyhow::ensure!(!job.cancel.load(Ordering::Relaxed), "cancelled");
+            let want = CHUNK.min((job.image_size - offset) as usize);
+            let len = want.next_multiple_of(ALIGN);
+            f(&self.file, offset, want, len)?;
+            offset += want as u64;
+            if last.elapsed() > Duration::from_millis(125) {
+                last = Instant::now();
+                self.progress.set(offset);
             }
         }
-
-        Ok(())
-    }
-
-    async fn seek(&mut self) -> anyhow::Result<()> {
-        for (path, pb) in self.state.values_mut() {
-            pb.set(0);
-            pb.message(path, "S", "");
-        }
-
-        self.image.seek(SeekFrom::Start(0)).await?;
-
-        let mut stream = self.writer.seek(SeekFrom::Start(0));
-        while let Some((entity, why)) = stream.next().await {
-            let (path, mut pb) = self.state.remove(&entity).expect("missing entity");
-            pb.message(&path, "E", &format!("errored seeking to start: {}", why));
-            pb.finish();
-        }
-
-        Ok(())
-    }
-
-    async fn validate(&mut self, buf: &mut [u8]) -> anyhow::Result<()> {
-        for (path, pb) in self.state.values_mut() {
-            pb.set(0);
-            pb.message(path, "V", "");
-        }
-
-        let copy_bufs = &mut Vec::new();
-        let mut total = 0;
-        let mut stream = self.writer.validate(&mut self.image, buf, copy_bufs);
-
-        while let Some(event) = stream.next().await {
-            match event {
-                ValidationEvent::Progress(written) => {
-                    total += written as u64;
-                    for (_, pb) in self.state.values_mut() {
-                        pb.set(total);
-                    }
-                }
-                ValidationEvent::Failure(entity, why) => {
-                    let (path, mut pb) = self.state.remove(&entity).expect("missing entity");
-                    pb.message(&path, "E", &format!("{}", why));
-                    pb.finish();
-                }
-                ValidationEvent::SourceFailure(why) => {
-                    for (path, pb) in self.state.values_mut() {
-                        pb.message(path, "E", &format!("error reading from source: {}", why));
-                        pb.finish();
-                    }
-
-                    return Err(why).context("error reading from source");
-                }
-                ValidationEvent::NoWriters => return Err(anyhow!("no writers left")),
-            }
-        }
+        self.progress.set(job.image_size);
 
         Ok(())
     }

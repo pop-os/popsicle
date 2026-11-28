@@ -12,21 +12,20 @@ extern crate fomat_macros;
 mod localize;
 
 use anyhow::Context;
-use async_fs::{OpenOptions, unix::OpenOptionsExt};
 use clap::{ArgAction, ArgMatches, Command, builder::Arg};
 use futures::{
     channel::{mpsc, oneshot},
-    executor, join,
+    executor,
     prelude::*,
 };
 use i18n_embed::DesktopLanguageRequester;
 use pbr::{MultiBar, Pipe, ProgressBar, Units};
-use popsicle::{Progress, Task, mnt};
+use popsicle::{Progress, mnt, process};
 use std::{
-    io::{self, Write},
+    fs::File,
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    process,
-    sync::LazyLock,
+    sync::{LazyLock, atomic::AtomicBool},
     thread,
 };
 
@@ -90,7 +89,7 @@ fn main() {
             epintln!("    " (fl!("error-caused-by")) ": " (source))
         }
 
-        process::exit(1);
+        std::process::exit(1);
     }
 }
 
@@ -103,16 +102,11 @@ async fn popsicle(
         .with_context(|| fl!("error-image-not-set"))?
         .clone();
 
-    let image = OpenOptions::new()
-        .custom_flags(libc::O_SYNC)
-        .read(true)
-        .open(&image_path)
-        .await
+    let image = File::open(&image_path)
         .with_context(|| fl!("error-image-open", image_path = image_path.clone()))?;
 
     let image_size = image
         .metadata()
-        .await
         .map(|x| x.len())
         .with_context(|| fl!("error-image-metadata", image_path = image_path.clone()))?;
 
@@ -133,10 +127,9 @@ async fn popsicle(
 
     let disks =
         popsicle::disks_from_args(disk_args.into_iter(), &mounts, matches.get_flag("unmount"))
-            .await
             .with_context(|| fl!("error-opening-disks"))?;
 
-    let is_tty = atty::is(atty::Stream::Stdout);
+    let is_tty = io::stdout().is_terminal();
 
     if is_tty && !matches.get_flag("yes") {
         epint!(
@@ -164,45 +157,44 @@ async fn popsicle(
         println!();
 
         let mb = MultiBar::new();
-        let mut task = Task::new(image, check);
+        let mut targets = Vec::new();
 
         for (disk_path, disk) in disks {
-            let pb = InteractiveProgress::new(cascade! {
-                mb.create_bar(image_size);
-                ..set_units(Units::Bytes);
-                ..message(&format!("W {}: ", disk_path.display()));
-            });
+            let pb = InteractiveProgress::new(
+                cascade! {
+                    mb.create_bar(image_size);
+                    ..set_units(Units::Bytes);
+                    ..message(&format!("W {}: ", disk_path.display()));
+                },
+                disk_path,
+            );
 
-            task.subscribe(disk, disk_path, pb);
+            targets.push((disk, pb));
         }
 
-        thread::spawn(|| {
-            executor::block_on(async move {
-                let buf = &mut [0u8; 64 * 1024];
-                let _ = rtx.send(task.process(buf).await);
-            })
+        thread::spawn(move || {
+            let _ = rtx.send(process(&image, targets, &AtomicBool::new(false), check));
         });
 
         mb.listen();
     } else {
         let (etx, erx) = mpsc::unbounded();
         let mut paths = Vec::new();
-        let mut task = Task::new(image, check);
+        let mut targets = Vec::new();
 
         for (disk_path, disk) in disks {
             let pb = MachineProgress::new(paths.len(), etx.clone());
-            paths.push(disk_path.clone());
-            task.subscribe(disk, disk_path, pb);
+            paths.push(disk_path);
+            targets.push((disk, pb));
         }
 
         drop(etx);
 
-        let task = async move {
-            let buf = &mut [0u8; 64 * 1024];
-            let _ = rtx.send(task.process(buf).await);
-        };
+        thread::spawn(move || {
+            let _ = rtx.send(process(&image, targets, &AtomicBool::new(false), check));
+        });
 
-        join!(machine_output(erx, &paths, image_size), task);
+        machine_output(erx, &paths, image_size).await;
     }
 
     Ok(())
@@ -224,9 +216,7 @@ pub struct MachineProgress {
 }
 
 impl Progress for MachineProgress {
-    type Device = Box<Path>;
-
-    fn message(&mut self, _path: &Box<Path>, kind: &str, message: &str) {
+    fn message(&mut self, kind: &str, message: &str) {
         let _ = self.handle.unbounded_send(Event::Message(
             self.id,
             if message.is_empty() { kind.into() } else { [kind, " ", message].concat().into() },
@@ -245,13 +235,12 @@ impl Progress for MachineProgress {
 #[derive(new)]
 pub struct InteractiveProgress {
     pipe: ProgressBar<Pipe>,
+    path: Box<Path>,
 }
 
 impl Progress for InteractiveProgress {
-    type Device = Box<Path>;
-
-    fn message(&mut self, path: &Box<Path>, kind: &str, message: &str) {
-        self.pipe.message(&format!("{} {}: {}", kind, path.display(), message));
+    fn message(&mut self, kind: &str, message: &str) {
+        self.pipe.message(&format!("{} {}: {}", kind, self.path.display(), message));
     }
 
     fn finish(&mut self) {

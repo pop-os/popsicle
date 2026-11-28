@@ -13,8 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
-async-fs = "2"
-atty = "0.2.14"
 better-panic = "0.3.0"
 cascade = "1.0.1"
 clap = "4.6.7"
@@ -26,7 +24,6 @@ i18n-embed = { version = "0.16", features = [
     "desktop-requester",
 ] }
 i18n-embed-fl = "0.10"
-libc = "0.2.191"
 # pbr = "1.0.4"
 pbr = { git = "https://github.com/ids1024/pb", branch = "write" }
 popsicle = { path = ".." }
