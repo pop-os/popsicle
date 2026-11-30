@@ -13,18 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
-better-panic = "0.3.0"
-cascade = "1.0.1"
 clap = "4.6.7"
-derive-new = "0.7.0"
-fomat-macros = "0.3.2"
-futures = "0.3.34"
 i18n-embed = { version = "0.16", features = [
     "fluent-system",
     "desktop-requester",
 ] }
 i18n-embed-fl = "0.10"
-# pbr = "1.0.4"
-pbr = { git = "https://github.com/ids1024/pb", branch = "write" }
+indicatif = "0.18"
 popsicle = { path = ".." }
 rust-embed = { version = "8.13.0", features = ["debug-embed"] }
