@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::Context;
 use cosmic::{
-    Apply, Element, Task,
+    Element, Task,
     iced::{Length, Subscription},
     theme::spacing,
     widget,
@@ -55,6 +55,7 @@ pub enum Message {
 struct Shared {
     progress: Vec<AtomicU64>,
     finished: Vec<AtomicBool>,
+    validating: Vec<AtomicBool>,
     errors: Mutex<Vec<Option<String>>>,
 }
 
@@ -65,8 +66,10 @@ struct DeviceProgress {
 
 impl Progress for DeviceProgress {
     fn message(&mut self, kind: &str, message: &str) {
-        if kind == "E" {
-            self.shared.errors.lock().unwrap()[self.id] = Some(message.to_string());
+        match kind {
+            "E" => self.shared.errors.lock().unwrap()[self.id] = Some(message.to_string()),
+            "V" => self.shared.validating[self.id].store(true, Ordering::Relaxed),
+            _ => (),
         }
     }
 
@@ -84,6 +87,7 @@ struct DeviceState {
     fraction: f32,
     speed: Option<u64>,
     finished: bool,
+    validating: bool,
     error: Option<String>,
     samples: VecDeque<(Instant, u64)>,
 }
@@ -103,6 +107,7 @@ impl Run {
         for (id, state) in self.states.iter_mut().enumerate() {
             let bytes = self.shared.progress[id].load(Ordering::Relaxed);
             state.finished = self.shared.finished[id].load(Ordering::Relaxed);
+            state.validating = self.shared.validating[id].load(Ordering::Relaxed);
             state.error = errors[id].clone();
 
             state.fraction = if state.finished && state.error.is_none() {
@@ -145,6 +150,7 @@ impl FlashingView {
         image: PathBuf,
         image_size: u64,
         devices: Vec<Arc<DiskDevice>>,
+        validate: bool,
     ) -> Task<cosmic::Action<Message>> {
         self.cancel();
         self.generation += 1;
@@ -156,6 +162,7 @@ impl FlashingView {
         let shared = Arc::new(Shared {
             progress: (0..count).map(|_| AtomicU64::new(0)).collect(),
             finished: (0..count).map(|_| AtomicBool::new(false)).collect(),
+            validating: (0..count).map(|_| AtomicBool::new(false)).collect(),
             errors: Mutex::new(vec![None; count]),
         });
 
@@ -170,7 +177,7 @@ impl FlashingView {
         });
 
         cosmic::task::future(async move {
-            let outcome = flash(&image, &devices, &shared, cancel).await;
+            let outcome = flash(&image, &devices, &shared, cancel, validate).await;
 
             Message::Finished { generation, outcome }
         })
@@ -228,7 +235,7 @@ impl FlashingView {
         }))
         .spacing(space.space_xs);
 
-        widget::column!(header, list).spacing(space.space_s).apply(widget::scrollable).into()
+        widget::column!(header, list).spacing(space.space_s).into()
     }
 
     pub fn footer(&self, view: &ActiveView) -> Option<Element<'_, crate::app::Message>> {
@@ -253,7 +260,9 @@ fn device_row<'a>(device: &DiskDevice, state: &DeviceState) -> Element<'a, Messa
         error.clone()
     } else if state.finished {
         fl!("task-finished")
-    } else if let Some(speed) = state.speed {
+    } else if state.validating {
+        fl!("validating")
+    } else if let Some(speed) = state.speed.filter(|&speed| speed > 0) {
         format!("{}/s", bytesize::ByteSize(speed).display().si())
     } else {
         String::new()
@@ -266,11 +275,7 @@ fn device_row<'a>(device: &DiskDevice, state: &DeviceState) -> Element<'a, Messa
     )
     .spacing(spacing().space_xxs);
 
-    widget::container(content)
-        .width(Length::Fill)
-        .padding(spacing().space_s)
-        .class(cosmic::theme::Container::Card)
-        .into()
+    widget::settings::section().add(content).into()
 }
 
 async fn flash(
@@ -278,8 +283,9 @@ async fn flash(
     devices: &[Arc<DiskDevice>],
     shared: &Arc<Shared>,
     cancel: Arc<AtomicBool>,
+    validate: bool,
 ) -> Result<FlashOutcome, String> {
-    let copy = write_all(image, devices, shared, cancel).await;
+    let copy = write_all(image, devices, shared, cancel, validate).await;
 
     let error = copy.err().map(|e| format!("{e:#}"));
 
@@ -308,6 +314,7 @@ async fn write_all(
     devices: &[Arc<DiskDevice>],
     shared: &Arc<Shared>,
     cancel: Arc<AtomicBool>,
+    validate: bool,
 ) -> anyhow::Result<()> {
     let source = File::open(image).context("failed to open the image")?;
     let client = devices::client().await?;
@@ -334,7 +341,7 @@ async fn write_all(
 
     anyhow::ensure!(!targets.is_empty(), "none of the selected drives could be opened");
 
-    tokio::task::spawn_blocking(move || process(&source, targets, &cancel, false))
+    tokio::task::spawn_blocking(move || process(&source, targets, &cancel, validate))
         .await
         .context("the flashing thread panicked")?
 }
