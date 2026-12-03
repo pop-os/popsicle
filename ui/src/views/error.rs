@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use cosmic::{
-    Apply, Element,
+    Element,
     iced::{Alignment, Length},
     theme::spacing,
     widget,
@@ -33,7 +33,6 @@ impl ErrorView {
         .align_x(Alignment::Center)
         .spacing(space.space_s)
         .width(Length::Fill)
-        .apply(widget::scrollable)
         .into()
     }
 

@@ -13,16 +13,12 @@ use std::{
 
 use anyhow::Context;
 use cosmic::{
-    Apply, Element, Task,
+    Element, Task,
     iced::{Length, Subscription},
     theme::spacing,
     widget,
 };
-use futures::{
-    executor,
-    future::{AbortHandle, AbortRegistration, Abortable},
-};
-use popsicle::{Progress, Task as CopyTask};
+use popsicle::{Progress, process};
 use udisks2::{Client, zbus::Variant};
 
 use crate::{
@@ -59,6 +55,7 @@ pub enum Message {
 struct Shared {
     progress: Vec<AtomicU64>,
     finished: Vec<AtomicBool>,
+    validating: Vec<AtomicBool>,
     errors: Mutex<Vec<Option<String>>>,
 }
 
@@ -68,11 +65,11 @@ struct DeviceProgress {
 }
 
 impl Progress for DeviceProgress {
-    type Device = ();
-
-    fn message(&mut self, _device: &(), kind: &str, message: &str) {
-        if kind == "E" {
-            self.shared.errors.lock().unwrap()[self.id] = Some(message.to_string());
+    fn message(&mut self, kind: &str, message: &str) {
+        match kind {
+            "E" => self.shared.errors.lock().unwrap()[self.id] = Some(message.to_string()),
+            "V" => self.shared.validating[self.id].store(true, Ordering::Relaxed),
+            _ => (),
         }
     }
 
@@ -90,6 +87,7 @@ struct DeviceState {
     fraction: f32,
     speed: Option<u64>,
     finished: bool,
+    validating: bool,
     error: Option<String>,
     samples: VecDeque<(Instant, u64)>,
 }
@@ -98,7 +96,7 @@ struct Run {
     devices: Vec<Arc<DiskDevice>>,
     image_size: u64,
     shared: Arc<Shared>,
-    abort: AbortHandle,
+    cancel: Arc<AtomicBool>,
     states: Vec<DeviceState>,
 }
 
@@ -109,6 +107,7 @@ impl Run {
         for (id, state) in self.states.iter_mut().enumerate() {
             let bytes = self.shared.progress[id].load(Ordering::Relaxed);
             state.finished = self.shared.finished[id].load(Ordering::Relaxed);
+            state.validating = self.shared.validating[id].load(Ordering::Relaxed);
             state.error = errors[id].clone();
 
             state.fraction = if state.finished && state.error.is_none() {
@@ -151,6 +150,7 @@ impl FlashingView {
         image: PathBuf,
         image_size: u64,
         devices: Vec<Arc<DiskDevice>>,
+        validate: bool,
     ) -> Task<cosmic::Action<Message>> {
         self.cancel();
         self.generation += 1;
@@ -162,21 +162,22 @@ impl FlashingView {
         let shared = Arc::new(Shared {
             progress: (0..count).map(|_| AtomicU64::new(0)).collect(),
             finished: (0..count).map(|_| AtomicBool::new(false)).collect(),
+            validating: (0..count).map(|_| AtomicBool::new(false)).collect(),
             errors: Mutex::new(vec![None; count]),
         });
 
-        let (abort, registration) = AbortHandle::new_pair();
+        let cancel = Arc::new(AtomicBool::new(false));
 
         self.run = Some(Run {
             devices: devices.clone(),
             image_size,
             shared: shared.clone(),
-            abort,
+            cancel: cancel.clone(),
             states: (0..count).map(|_| DeviceState::default()).collect(),
         });
 
         cosmic::task::future(async move {
-            let outcome = flash(&image, &devices, &shared, registration).await;
+            let outcome = flash(&image, &devices, &shared, cancel, validate).await;
 
             Message::Finished { generation, outcome }
         })
@@ -186,7 +187,7 @@ impl FlashingView {
     /// Stop an in-progress run. Safe to call when idle.
     pub fn cancel(&mut self) {
         if let Some(run) = self.run.take() {
-            run.abort.abort();
+            run.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -234,7 +235,7 @@ impl FlashingView {
         }))
         .spacing(space.space_xs);
 
-        widget::column!(header, list).spacing(space.space_s).apply(widget::scrollable).into()
+        widget::column!(header, list).spacing(space.space_s).into()
     }
 
     pub fn footer(&self, view: &ActiveView) -> Option<Element<'_, crate::app::Message>> {
@@ -259,7 +260,9 @@ fn device_row<'a>(device: &DiskDevice, state: &DeviceState) -> Element<'a, Messa
         error.clone()
     } else if state.finished {
         fl!("task-finished")
-    } else if let Some(speed) = state.speed {
+    } else if state.validating {
+        fl!("validating")
+    } else if let Some(speed) = state.speed.filter(|&speed| speed > 0) {
         format!("{}/s", bytesize::ByteSize(speed).display().si())
     } else {
         String::new()
@@ -272,20 +275,17 @@ fn device_row<'a>(device: &DiskDevice, state: &DeviceState) -> Element<'a, Messa
     )
     .spacing(spacing().space_xxs);
 
-    widget::container(content)
-        .width(Length::Fill)
-        .padding(spacing().space_s)
-        .class(cosmic::theme::Container::Card)
-        .into()
+    widget::settings::section().add(content).into()
 }
 
 async fn flash(
     image: &Path,
     devices: &[Arc<DiskDevice>],
     shared: &Arc<Shared>,
-    registration: AbortRegistration,
+    cancel: Arc<AtomicBool>,
+    validate: bool,
 ) -> Result<FlashOutcome, String> {
-    let copy = write_all(image, devices, shared, registration).await;
+    let copy = write_all(image, devices, shared, cancel, validate).await;
 
     let error = copy.err().map(|e| format!("{e:#}"));
 
@@ -313,7 +313,8 @@ async fn write_all(
     image: &Path,
     devices: &[Arc<DiskDevice>],
     shared: &Arc<Shared>,
-    registration: AbortRegistration,
+    cancel: Arc<AtomicBool>,
+    validate: bool,
 ) -> anyhow::Result<()> {
     let source = File::open(image).context("failed to open the image")?;
     let client = devices::client().await?;
@@ -326,15 +327,11 @@ async fn write_all(
         }
     }
 
-    let mut task = CopyTask::new(source.into(), false);
-    let mut opened = 0;
+    let mut targets = Vec::new();
 
     for (id, device) in devices.iter().enumerate() {
         match udisks_open(client, &device.path).await {
-            Ok(file) => {
-                task.subscribe(file.into(), (), DeviceProgress { shared: shared.clone(), id });
-                opened += 1;
-            }
+            Ok(file) => targets.push((file, DeviceProgress { shared: shared.clone(), id })),
             Err(why) => {
                 shared.errors.lock().unwrap()[id] = Some(format!("{why:#}"));
                 shared.finished[id].store(true, Ordering::Relaxed);
@@ -342,14 +339,11 @@ async fn write_all(
         }
     }
 
-    anyhow::ensure!(opened > 0, "none of the selected drives could be opened");
+    anyhow::ensure!(!targets.is_empty(), "none of the selected drives could be opened");
 
-    let mut bucket = vec![0u8; 64 * 1024];
-
-    match executor::block_on(Abortable::new(task.process(&mut bucket), registration)) {
-        Ok(result) => result,
-        Err(_aborted) => anyhow::bail!("cancelled"),
-    }
+    tokio::task::spawn_blocking(move || process(&source, targets, &cancel, validate))
+        .await
+        .context("the flashing thread panicked")?
 }
 
 type UDisksOptions = HashMap<&'static str, Variant<'static>>;
@@ -380,7 +374,7 @@ async fn udisks_open(client: &Client, dbus_path: &str) -> anyhow::Result<File> {
     let block = client.object(dbus_path)?.block().await?;
 
     let mut options = UDisksOptions::new();
-    options.insert("flags", Variant::from(libc::O_SYNC));
+    options.insert("flags", Variant::from(libc::O_DIRECT));
 
     let fd = tokio::time::timeout(DBUS_TIMEOUT, block.open_device("rw", options)).await??;
 

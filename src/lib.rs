@@ -1,8 +1,4 @@
 #[macro_use]
-extern crate anyhow;
-#[macro_use]
-extern crate derive_new;
-#[macro_use]
 extern crate thiserror;
 
 pub extern crate mnt;
@@ -11,16 +7,19 @@ pub mod codec;
 
 mod task;
 
-pub use self::task::{Progress, Task};
+pub use self::task::{Progress, process};
 
 use anyhow::Context;
 use as_result::MapResult;
-use async_fs::{File, OpenOptions, canonicalize, unix::OpenOptionsExt};
 use futures::{executor, prelude::*};
 use mnt::MountEntry;
 use std::{
+    fs::{File, OpenOptions, canonicalize},
     io,
-    os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::Command,
 };
@@ -104,7 +103,7 @@ pub fn get_disk_args(disks: &mut Vec<Box<Path>>) -> Result<(), DiskError> {
     )
 }
 
-pub async fn disks_from_args<D: Iterator<Item = Box<Path>>>(
+pub fn disks_from_args<D: Iterator<Item = Box<Path>>>(
     disk_args: D,
     mounts: &[MountEntry],
     unmount: bool,
@@ -113,7 +112,6 @@ pub async fn disks_from_args<D: Iterator<Item = Box<Path>>>(
 
     for disk_arg in disk_args {
         let canonical_path = canonicalize(&disk_arg)
-            .await
             .map_err(|why| DiskError::NoDisk { disk: disk_arg.clone(), why })?;
 
         for mount in mounts {
@@ -153,9 +151,8 @@ pub async fn disks_from_args<D: Iterator<Item = Box<Path>>>(
         let disk = OpenOptions::new()
             .read(true)
             .write(true)
-            .custom_flags(libc::O_SYNC)
+            .custom_flags(libc::O_DIRECT)
             .open(&canonical_path)
-            .await
             .map_err(|why| DiskError::Open { disk: disk_arg.clone(), why })?;
 
         disks.push((canonical_path.into_boxed_path(), disk));

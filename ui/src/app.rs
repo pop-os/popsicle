@@ -205,7 +205,7 @@ impl cosmic::Application for AppModel {
     /// Application events will be processed through the view. Any messages emitted by
     /// events received by widgets will be passed to the update method.
     fn view(&self) -> Element<'_, Self::Message> {
-        let view: Element<'_, Self::Message> = match self.view {
+        let view = match self.view {
             ActiveView::Images => self.images.view().map(Message::Images),
             ActiveView::Devices => self.devices.view().map(Message::Devices),
             ActiveView::Flashing => self.flashing.view().map(Message::Flashing),
@@ -218,6 +218,8 @@ impl cosmic::Application for AppModel {
             .height(Length::Fill)
             .apply(widget::container)
             .center_x(Length::Fill)
+            .apply(widget::scrollable)
+            .height(Length::Fill)
             .into()
     }
 
@@ -306,7 +308,12 @@ impl cosmic::Application for AppModel {
 
                     return self
                         .flashing
-                        .start(path, self.images.image_size(), self.devices.selected_devices())
+                        .start(
+                            path,
+                            self.images.image_size(),
+                            self.devices.selected_devices(),
+                            self.images.validate(),
+                        )
                         .map(|action| action.map(Message::Flashing));
                 }
                 _ => return cosmic::iced::exit(),
