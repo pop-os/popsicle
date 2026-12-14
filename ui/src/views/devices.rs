@@ -3,7 +3,7 @@
 use std::{collections::HashSet, ffi::CStr, sync::Arc, time::Duration};
 
 use cosmic::{
-    Apply, Element,
+    Element,
     iced::{
         Alignment, Length, Subscription,
         futures::{FutureExt, SinkExt, Stream, StreamExt, channel::mpsc::Sender, stream::select},
@@ -145,7 +145,6 @@ impl DevicesView {
             .push_maybe(self.error.as_deref().map(widget::text::caption))
             .align_x(Alignment::Center)
             .spacing(space.space_s)
-            .apply(widget::scrollable)
             .into()
     }
 

@@ -6,11 +6,10 @@ use crate::views::error::{self, ErrorView};
 use crate::views::flashing::{self, FlashingView};
 use crate::views::images::{self, ImagesView};
 use crate::views::summary::{self, SummaryView};
-use cosmic::app::context_drawer;
 use cosmic::iced::{Event, Length, Subscription, event, window};
 use cosmic::prelude::*;
 use cosmic::widget::menu::ItemWidth;
-use cosmic::widget::{self, about::About, button, icon, menu};
+use cosmic::widget::{self, About, ContextDrawer, about, button, context_drawer, icon, menu};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -176,18 +175,13 @@ impl cosmic::Application for AppModel {
     }
 
     /// Display a context drawer if the context page is requested.
-    fn context_drawer(&self) -> Option<context_drawer::ContextDrawer<'_, Self::Message>> {
-        if !self.core.window.show_context {
-            return None;
-        }
-
-        Some(match self.context_page {
-            ContextPage::About => context_drawer::about(
-                &self.about,
-                |url| Message::LaunchUrl(url.to_string()),
+    fn context_drawer(&self) -> ContextDrawer<'_, Self::Message> {
+        match self.context_page {
+            ContextPage::About => context_drawer(
+                about(&self.about, |url| Message::LaunchUrl(url.to_string())),
                 Message::ToggleContextPage(ContextPage::About),
             ),
-        })
+        }
     }
 
     fn footer(&self) -> Option<Element<'_, Self::Message>> {
@@ -205,7 +199,7 @@ impl cosmic::Application for AppModel {
     /// Application events will be processed through the view. Any messages emitted by
     /// events received by widgets will be passed to the update method.
     fn view(&self) -> Element<'_, Self::Message> {
-        let view: Element<'_, Self::Message> = match self.view {
+        let view = match self.view {
             ActiveView::Images => self.images.view().map(Message::Images),
             ActiveView::Devices => self.devices.view().map(Message::Devices),
             ActiveView::Flashing => self.flashing.view().map(Message::Flashing),
@@ -218,6 +212,8 @@ impl cosmic::Application for AppModel {
             .height(Length::Fill)
             .apply(widget::container)
             .center_x(Length::Fill)
+            .apply(widget::scrollable)
+            .height(Length::Fill)
             .into()
     }
 
@@ -254,12 +250,10 @@ impl cosmic::Application for AppModel {
         match message {
             Message::ToggleContextPage(context_page) => {
                 if self.context_page == context_page {
-                    // Close the context drawer if the toggled context page is the same.
-                    self.core.window.show_context = !self.core.window.show_context;
+                    self.toggle_show_context();
                 } else {
-                    // Open the context drawer to display the requested context page.
                     self.context_page = context_page;
-                    self.core.window.show_context = true;
+                    self.set_show_context(true);
                 }
             }
 
@@ -306,7 +300,12 @@ impl cosmic::Application for AppModel {
 
                     return self
                         .flashing
-                        .start(path, self.images.image_size(), self.devices.selected_devices())
+                        .start(
+                            path,
+                            self.images.image_size(),
+                            self.devices.selected_devices(),
+                            self.images.validate(),
+                        )
                         .map(|action| action.map(Message::Flashing));
                 }
                 _ => return cosmic::iced::exit(),

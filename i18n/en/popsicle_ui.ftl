@@ -22,6 +22,7 @@ drop-iso-here = Drop ISO here
 drop-iso-file-here = Drop an ISO file here
 choose-file = Choose a file
 disk-images = Disk images
+validate = Validate written data after flashing
 could-not-read-dropped-file = Could not read the dropped file
 
 # Devices View
@@ -34,8 +35,9 @@ no-devices-found = No devices were found
 # Flashing View
 flash-view-description = Do not unplug devices while they are being flashed.
 flash-view-title = Flashing Devices
-dialog-title = Stop writing to the drive?
-dialog-body = The drive may be unusable until you start over.
+dialog-title = Stop writing to drives?
+dialog-body = The drives may be unusable until you start over.
+validating = Validating...
 stop = Stop
 resume = Resume
 

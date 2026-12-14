@@ -19,7 +19,6 @@ anyhow = "1.0.104"
 bytesize = "2.7.0"
 udisks2 = "0.4"
 url = "2.5"
-futures = "0.3.34"
 hex-view = "0.1.3"
 iso9660 = { git = "https://github.com/ids1024/iso9660-rs" }
 libc = "0.2.191"
@@ -37,20 +36,10 @@ xdgen = "0.1"
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic.git"
-# See https://github.com/pop-os/libcosmic/blob/master/Cargo.toml for available features.
-# Remove features if not needed.
 features = [
-    # About widget for the app
     "about",
-    # On app startup, focuses an existing instance if the app is already open
     "single-instance",
-    # Markdown widget
-    "markdown",
-    # QR code widget
-    "qr_code",
-    # GPU-accelerated rendering
     "wgpu",
-    # xdg portal dialogs on Linux
     "xdg-portal",
 ]
 

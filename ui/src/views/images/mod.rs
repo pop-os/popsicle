@@ -2,7 +2,7 @@
 
 use blake2::Blake2b512;
 use cosmic::{
-    Apply, Element, Task,
+    Element, Task,
     dialog::file_chooser::{self, FileFilter},
     iced::{Alignment, Length},
     theme::spacing,
@@ -66,6 +66,7 @@ pub struct ImagesView {
     hash_input: String,
     dragging: bool,
     hash_result: Option<HashResult>,
+    validate: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +76,7 @@ pub enum Message {
     CheckHash,
     ChooseImage,
     HashCalculated { expected: String, result: Result<String, String> },
+    ToggleValidate(bool),
 
     FileDropped(PathBuf),
     DropFailed,
@@ -103,6 +105,7 @@ impl ImagesView {
             hash_input: String::new(),
             dragging: false,
             hash_result: None,
+            validate: false,
         }
     }
 
@@ -114,16 +117,19 @@ impl ImagesView {
         self.image.size
     }
 
+    pub fn validate(&self) -> bool {
+        self.validate
+    }
+
     pub fn view<'a>(&'a self) -> Element<'a, Message> {
         let image_selected = self.image.is_loaded();
 
-        widget::column::with_capacity(3)
+        widget::column::with_capacity(4)
             .push(self.instructions())
             .push(self.image_drop_area(image_selected))
             .push_maybe(image_selected.then(|| self.hash_section()))
+            .push_maybe(image_selected.then(|| self.validate_section()))
             .align_x(Alignment::Center)
-            .spacing(spacing().space_xs)
-            .apply(widget::scrollable)
             .spacing(spacing().space_xs)
             .into()
     }
@@ -247,7 +253,7 @@ impl ImagesView {
             .push(hash_dropdown)
             .push(widget::space::horizontal())
             .push_maybe(show_hash_input.then_some(hash_check_button))
-            .spacing(spacing().space_xs)
+            .spacing(spacing().space_xxs)
             .align_y(Alignment::Center);
 
         let hash_content = widget::column::with_capacity(3)
@@ -255,13 +261,16 @@ impl ImagesView {
             .push(hash_row)
             .push_maybe(self.error.as_ref().map(widget::text::caption))
             .align_x(Alignment::Center)
-            .spacing(spacing().space_xs);
+            .spacing(spacing().space_xxs);
 
-        widget::container(hash_content)
-            .width(Length::Fill)
-            .padding(spacing().space_m)
-            .class(cosmic::theme::Container::Card)
-            .into()
+        widget::settings::section().add(hash_content).into()
+    }
+
+    fn validate_section(&self) -> Element<'_, Message> {
+        let validate = widget::settings::item::builder(fl!("validate"))
+            .toggler(self.validate, Message::ToggleValidate);
+
+        widget::settings::section().add(validate).into()
     }
 
     pub fn footer(&self, view: &ActiveView) -> Option<Element<'_, app::Message>> {
@@ -295,6 +304,8 @@ impl ImagesView {
             Message::HashCalculated { expected, result } => {
                 self.hash_calculated(expected, result);
             }
+
+            Message::ToggleValidate(on) => self.validate = on,
 
             Message::ChooseImage => return self.choose_image(),
 

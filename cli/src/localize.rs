@@ -1,5 +1,5 @@
 use i18n_embed::{
-    DefaultLocalizer, LanguageLoader, Localizer,
+    DefaultLocalizer, DesktopLanguageRequester, LanguageLoader, Localizer,
     fluent::{FluentLanguageLoader, fluent_language_loader},
 };
 use rust_embed::RustEmbed;
@@ -31,4 +31,12 @@ macro_rules! fl {
 // Get the `Localizer` to be used for localizing this library.
 pub fn localizer() -> Box<dyn Localizer> {
     Box::from(DefaultLocalizer::new(&*LANGUAGE_LOADER, &Localizations))
+}
+
+pub fn init() {
+    let requested_languages = DesktopLanguageRequester::requested_languages();
+
+    if let Err(error) = localizer().select(&requested_languages) {
+        eprintln!("Error while loading languages for popsicle-cli {}", error);
+    }
 }
