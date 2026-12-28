@@ -5,7 +5,7 @@ mod localize;
 use anyhow::{Context, anyhow};
 use clap::{ArgAction, ArgMatches, Command, builder::Arg};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use popsicle::{Progress, mnt, process};
+use popsicle::{Progress, process};
 use std::{
     fs::File,
     io::{self, IsTerminal, Write},
@@ -88,7 +88,7 @@ fn run(matches: ArgMatches) -> anyhow::Result<()> {
         return Err(anyhow!(fl!("error-no-disks-specified")));
     }
 
-    let mounts = mnt::get_submounts(Path::new("/")).with_context(|| fl!("error-reading-mounts"))?;
+    let mounts = popsicle::mounts().with_context(|| fl!("error-reading-mounts"))?;
 
     let disks =
         popsicle::disks_from_args(disk_args.into_iter(), &mounts, matches.get_flag("unmount"))
