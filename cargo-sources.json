@@ -3112,19 +3112,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/hex-view/hex-view-0.1.3.crate",
-        "sha256": "494e16c9fe4dd02a88f3fe9ec0f27e38045691ea0ceb11603670f220ff5ca97f",
-        "dest": "cargo/vendor/hex-view-0.1.3"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"494e16c9fe4dd02a88f3fe9ec0f27e38045691ea0ceb11603670f220ff5ca97f\", \"files\": {}}",
-        "dest": "cargo/vendor/hex-view-0.1.3",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/hex_color/hex_color-3.0.0.crate",
         "sha256": "d37f101bf4c633f7ca2e4b5e136050314503dd198e78e325ea602c327c484ef0",
         "dest": "cargo/vendor/hex_color-3.0.0"
