@@ -29,4 +29,3 @@ mnt = "0.3.1"
 ron = "0.12"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
-usb-disk-probe = "0.2.0"

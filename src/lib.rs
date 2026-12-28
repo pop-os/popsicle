@@ -9,12 +9,10 @@ mod task;
 
 pub use self::task::{Progress, process};
 
-use anyhow::Context;
 use as_result::MapResult;
-use futures::{executor, prelude::*};
 use mnt::MountEntry;
 use std::{
-    fs::{File, OpenOptions, canonicalize},
+    fs::{File, OpenOptions, canonicalize, read_dir},
     io,
     os::unix::{
         ffi::OsStrExt,
@@ -23,7 +21,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use usb_disk_probe::stream::UsbDiskProbe;
 
 #[derive(Debug, Error)]
 #[rustfmt::skip]
@@ -43,8 +40,6 @@ pub enum ImageError {
 #[derive(Debug, Error)]
 #[rustfmt::skip]
 pub enum DiskError {
-    #[error("failed to fetch devices from USB device stream: {}", _0)]
-    DeviceStream(anyhow::Error),
     #[error("unable to open directory at '{}': {}", dir, why)]
     Directory { dir: &'static str, why: io::Error },
     #[error("writing to the device was killed")]
@@ -81,26 +76,21 @@ pub enum DiskError {
     VerifyMismatch { disk: Box<Path>, x: usize, y: usize },
 }
 
-pub async fn usb_disk_devices(disks: &mut Vec<Box<Path>>) -> anyhow::Result<()> {
-    let mut stream = UsbDiskProbe::new().await.context("failed to create USB disk probe")?;
+/// Stores all discovered USB disk paths into the supplied `disks` vector.
+pub fn get_disk_args(disks: &mut Vec<Box<Path>>) -> Result<(), DiskError> {
+    const DIR: &str = "/dev/disk/by-path";
 
-    while let Some(device_result) = stream.next().await {
-        match device_result {
-            Ok(disk) => disks.push(PathBuf::from(&*disk).into_boxed_path()),
-            Err(why) => {
-                eprintln!("failed to reach device path: {}", why);
-            }
+    let entries = read_dir(DIR).map_err(|why| DiskError::Directory { dir: DIR, why })?;
+
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with("pci-") && name.contains("-usb-") && name.ends_with("-0:0:0:0")
+        }) {
+            disks.push(entry.path().into_boxed_path());
         }
     }
 
     Ok(())
-}
-
-/// Stores all discovered USB disk paths into the supplied `disks` vector.
-pub fn get_disk_args(disks: &mut Vec<Box<Path>>) -> Result<(), DiskError> {
-    executor::block_on(
-        async move { usb_disk_devices(disks).await.map_err(DiskError::DeviceStream) },
-    )
 }
 
 pub fn disks_from_args<D: Iterator<Item = Box<Path>>>(
