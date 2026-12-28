@@ -7536,19 +7536,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/usb-disk-probe/usb-disk-probe-0.2.0.crate",
-        "sha256": "cf22ef5fa3663ec0ceaa44d9b36c9c1336f5639ed18d72a617cdcbaaad18a276",
-        "dest": "cargo/vendor/usb-disk-probe-0.2.0"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"cf22ef5fa3663ec0ceaa44d9b36c9c1336f5639ed18d72a617cdcbaaad18a276\", \"files\": {}}",
-        "dest": "cargo/vendor/usb-disk-probe-0.2.0",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/usvg/usvg-0.45.1.crate",
         "sha256": "80be9b06fbae3b8b303400ab20778c80bbaf338f563afe567cf3c9eea17b47ef",
         "dest": "cargo/vendor/usvg-0.45.1"
