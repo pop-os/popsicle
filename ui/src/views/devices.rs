@@ -173,7 +173,7 @@ impl DevicesView {
 
         for device in &self.available_devices {
             let valid = device.size >= self.image_size;
-            let size = bytesize::ByteSize(device.size).display().si().to_string();
+            let size = super::size(device.size);
             let description =
                 if valid { size } else { format!("{size} · {}", fl!("device-too-small")) };
 

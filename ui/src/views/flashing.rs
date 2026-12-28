@@ -263,7 +263,7 @@ fn device_row<'a>(device: &DiskDevice, state: &DeviceState) -> Element<'a, Messa
     } else if state.validating {
         fl!("validating")
     } else if let Some(speed) = state.speed {
-        format!("{}/s", bytesize::ByteSize(speed).display().si())
+        format!("{}/s", super::size(speed))
     } else {
         String::new()
     };

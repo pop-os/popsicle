@@ -55,7 +55,7 @@ impl ImageEntry {
     }
 
     pub fn size_str(&self) -> String {
-        bytesize::ByteSize(self.size).display().si().to_string()
+        crate::views::size(self.size)
     }
 }
 
