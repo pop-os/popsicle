@@ -1,8 +1,6 @@
 #[macro_use]
 extern crate thiserror;
 
-pub extern crate mnt;
-
 pub mod codec;
 
 mod task;
@@ -10,9 +8,8 @@ mod task;
 pub use self::task::{Progress, process};
 
 use as_result::MapResult;
-use mnt::MountEntry;
 use std::{
-    fs::{File, OpenOptions, canonicalize, read_dir},
+    fs::{File, OpenOptions, canonicalize, read_dir, read_to_string},
     io,
     os::unix::{
         ffi::OsStrExt,
@@ -74,6 +71,21 @@ pub enum DiskError {
     VerifyEOF { disk: Box<Path> },
     #[error("error verifying disk '{}': mismatch at {}:{}", disk.display(), x, y)]
     VerifyMismatch { disk: Box<Path>, x: usize, y: usize },
+}
+
+pub struct MountEntry {
+    pub spec: String,
+    pub file: PathBuf,
+}
+
+pub fn mounts() -> io::Result<Vec<MountEntry>> {
+    Ok(read_to_string("/proc/mounts")?
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some(MountEntry { spec: fields.next()?.to_owned(), file: fields.next()?.into() })
+        })
+        .collect())
 }
 
 /// Stores all discovered USB disk paths into the supplied `disks` vector.
