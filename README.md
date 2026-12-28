@@ -4,9 +4,9 @@ Popsicle is a Linux utility for flashing multiple USB devices in parallel, writt
 
 ## Build Dependencies
 
-Building the COSMIC front end requires the D-Bus development files, usually named `libdbus-1-dev`, in addition to Rust's `cargo` utility.
+Building the COSMIC front end requires the xkbcommon development files, usually named `libxkbcommon-dev`, and `pkg-config`, in addition to Rust's `cargo` utility. The manual page of the CLI is generated with `help2man`.
 
-For those who need to vendor Cargo's crate dependencies which are fetched from [Crates.io](https://crates.io/), you will need to install [cargo-vendor](https://github.com/alexcrichton/cargo-vendor), and then run `just vendor`.
+For those who need to vendor Cargo's crate dependencies which are fetched from [Crates.io](https://crates.io/), run `just vendor`.
 
 ## Installation Instructions
 
