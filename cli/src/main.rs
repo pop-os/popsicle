@@ -3,59 +3,109 @@
 mod localize;
 
 use anyhow::{Context, anyhow};
-use clap::{ArgAction, ArgMatches, Command, builder::Arg};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use popsicle::{Progress, mnt, process};
 use std::{
+    env,
     fs::File,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    sync::{LazyLock, atomic::AtomicBool, mpsc},
+    sync::{atomic::AtomicBool, mpsc},
     thread,
 };
 
-static ARG_IMAGE: LazyLock<String> = LazyLock::new(|| fl!("arg-image"));
-static ARG_DISKS: LazyLock<String> = LazyLock::new(|| fl!("arg-disks"));
+#[derive(Default)]
+struct Args {
+    image: Option<PathBuf>,
+    disks: Vec<PathBuf>,
+    all: bool,
+    check: bool,
+    unmount: bool,
+    yes: bool,
+}
+
+impl Args {
+    fn parse() -> Result<Self, String> {
+        let mut args = Args::default();
+        let mut values_only = false;
+
+        for arg in env::args_os().skip(1) {
+            match arg.to_str() {
+                Some("--") if !values_only => values_only = true,
+                Some(long) if !values_only && long.starts_with("--") => args.set(long)?,
+                Some(short) if !values_only && short.len() > 1 && short.starts_with('-') => {
+                    for flag in short[1..].chars() {
+                        args.set(&format!("-{flag}"))?;
+                    }
+                }
+                _ if args.image.is_none() => args.image = Some(arg.into()),
+                _ => args.disks.push(arg.into()),
+            }
+        }
+
+        Ok(args)
+    }
+
+    fn set(&mut self, flag: &str) -> Result<(), String> {
+        match flag {
+            "-a" | "--all" => self.all = true,
+            "-c" | "--check" => self.check = true,
+            "-u" | "--unmount" => self.unmount = true,
+            "-y" | "--yes" => self.yes = true,
+            "-h" | "--help" => {
+                print!("{}", help());
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            _ => return Err(flag.to_owned()),
+        }
+
+        Ok(())
+    }
+}
+
+fn usage() -> String {
+    format!(
+        "Usage: {} [OPTIONS] <{}> [{}]...",
+        env!("CARGO_BIN_NAME"),
+        fl!("arg-image"),
+        fl!("arg-disks")
+    )
+}
+
+fn help() -> String {
+    let image = format!("<{}>", fl!("arg-image"));
+    let disks = format!("[{}]...", fl!("arg-disks"));
+    let width = image.chars().count().max(disks.chars().count());
+
+    format!(
+        "{}\n\n{}\n\nArguments:\n  {image:width$}  {}\n  {disks:width$}  {}\n\nOptions:\n  -a, --all      {}\n  -c, --check    {}\n  -u, --unmount  {}\n  -y, --yes      {}\n  -h, --help     Print help\n  -V, --version  Print version\n",
+        env!("CARGO_PKG_DESCRIPTION"),
+        usage(),
+        fl!("arg-image-desc"),
+        fl!("arg-disks-desc"),
+        fl!("arg-all-desc"),
+        fl!("arg-check-desc"),
+        fl!("arg-unmount-desc"),
+        fl!("arg-yes-desc"),
+    )
+}
 
 fn main() {
     localize::init();
 
-    let matches = Command::new(env!("CARGO_PKG_NAME"))
-        .about(env!("CARGO_PKG_DESCRIPTION"))
-        .version(env!("CARGO_PKG_VERSION"))
-        .arg(Arg::new(&**ARG_IMAGE).help(&fl!("arg-image-desc")).required(true))
-        .arg(Arg::new(&**ARG_DISKS).help(&fl!("arg-disks-desc")).num_args(1..))
-        .arg(
-            Arg::new("all")
-                .help(&fl!("arg-all-desc"))
-                .short('a')
-                .long("all")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("check")
-                .help(&fl!("arg-check-desc"))
-                .short('c')
-                .long("check")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("unmount")
-                .help(&fl!("arg-unmount-desc"))
-                .short('u')
-                .long("unmount")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new("yes")
-                .help(&fl!("arg-yes-desc"))
-                .short('y')
-                .long("yes")
-                .action(ArgAction::SetTrue),
-        )
-        .get_matches();
+    let args = Args::parse().unwrap_or_else(|arg| {
+        eprintln!(
+            "error: unexpected argument '{arg}' found\n\n{}\n\nFor more information, try '--help'.",
+            usage()
+        );
+        std::process::exit(2);
+    });
 
-    if let Err(why) = run(matches) {
+    if let Err(why) = run(args) {
         eprintln!("popsicle: {}", why);
         for source in why.chain().skip(1) {
             eprintln!("    {}: {}", fl!("error-caused-by"), source);
@@ -65,12 +115,12 @@ fn main() {
     }
 }
 
-fn run(matches: ArgMatches) -> anyhow::Result<()> {
-    let image_path =
-        matches.get_one::<String>(&ARG_IMAGE).with_context(|| fl!("error-image-not-set"))?;
+fn run(args: Args) -> anyhow::Result<()> {
+    let image_arg = args.image.with_context(|| fl!("error-image-not-set"))?;
+    let image_path = &image_arg.display().to_string();
 
     let image =
-        File::open(image_path).with_context(|| fl!("error-image-open", image_path = image_path))?;
+        File::open(&image_arg).with_context(|| fl!("error-image-open", image_path = image_path))?;
 
     let image_size = image
         .metadata()
@@ -78,10 +128,10 @@ fn run(matches: ArgMatches) -> anyhow::Result<()> {
         .with_context(|| fl!("error-image-metadata", image_path = image_path))?;
 
     let mut disk_args = Vec::new();
-    if matches.get_flag("all") {
+    if args.all {
         popsicle::get_disk_args(&mut disk_args).with_context(|| fl!("error-disks-fetch"))?;
-    } else if let Some(disks) = matches.get_many::<String>(&ARG_DISKS) {
-        disk_args.extend(disks.map(PathBuf::from).map(Box::from));
+    } else {
+        disk_args.extend(args.disks.into_iter().map(PathBuf::into_boxed_path));
     }
 
     if disk_args.is_empty() {
@@ -90,13 +140,12 @@ fn run(matches: ArgMatches) -> anyhow::Result<()> {
 
     let mounts = mnt::get_submounts(Path::new("/")).with_context(|| fl!("error-reading-mounts"))?;
 
-    let disks =
-        popsicle::disks_from_args(disk_args.into_iter(), &mounts, matches.get_flag("unmount"))
-            .with_context(|| fl!("error-opening-disks"))?;
+    let disks = popsicle::disks_from_args(disk_args.into_iter(), &mounts, args.unmount)
+        .with_context(|| fl!("error-opening-disks"))?;
 
     let is_tty = io::stdout().is_terminal();
 
-    if is_tty && !matches.get_flag("yes") {
+    if is_tty && !args.yes {
         eprintln!("{}", fl!("question", image_path = image_path));
         for (path, _) in &disks {
             eprintln!(" - {}", path.display());
@@ -112,7 +161,7 @@ fn run(matches: ArgMatches) -> anyhow::Result<()> {
         }
     }
 
-    let check = matches.get_flag("check");
+    let check = args.check;
 
     // If this is a TTY, display a progress bar. If not, display machine-readable info.
     if is_tty {

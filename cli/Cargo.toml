@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
-clap = "4.6.7"
 i18n-embed = { version = "0.16", features = [
     "fluent-system",
     "desktop-requester",
