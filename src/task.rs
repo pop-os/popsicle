@@ -1,4 +1,4 @@
-use anyhow::Context;
+use crate::{DiskError, ImageError};
 use std::{
     fs::File,
     io::{Seek, SeekFrom},
@@ -37,7 +37,7 @@ pub fn process<P: Progress + Send>(
     cancel: &AtomicBool,
     validate: bool,
 ) -> anyhow::Result<()> {
-    let image_size = image.metadata().context("failed to read the image metadata")?.len();
+    let image_size = image.metadata().map_err(|why| ImageError::Metadata { why })?.len();
     let job = Job { image, image_size, cancel, validate };
 
     let results = std::thread::scope(|scope| {
@@ -50,7 +50,7 @@ pub fn process<P: Progress + Send>(
     });
 
     if cancel.load(Ordering::Relaxed) {
-        anyhow::bail!("cancelled");
+        return Err(DiskError::Killed.into());
     }
 
     anyhow::ensure!(results.iter().any(Result::is_ok), "no writers left");
@@ -72,7 +72,7 @@ impl<P: Progress> Target<P> {
     }
 
     fn flash(&mut self, job: &Job) -> anyhow::Result<()> {
-        let dev_size = self.file.seek(SeekFrom::End(0)).context("failed to get the drive size")?;
+        let dev_size = self.file.seek(SeekFrom::End(0)).map_err(|why| DiskError::Seek { why })?;
         let needed = job.image_size.next_multiple_of(ALIGN as u64);
         anyhow::ensure!(dev_size >= needed, "the drive is smaller than the image");
 
@@ -84,13 +84,13 @@ impl<P: Progress> Target<P> {
         self.for_each_chunk(job, |file, offset, want, len| {
             job.image
                 .read_exact_at(&mut buf[..want], offset)
-                .context("error reading from source")?;
+                .map_err(|why| ImageError::ReadError { why })?;
             // Pad the last chunk with zeros up to the align boundary
             buf[want..len].fill(0);
-            file.write_all_at(&buf[..len], offset)?;
+            file.write_all_at(&buf[..len], offset).map_err(|why| DiskError::Write { why })?;
             Ok(())
         })?;
-        self.file.sync_all()?;
+        self.file.sync_all().map_err(|why| DiskError::Flush { why })?;
 
         if job.validate {
             self.progress.set(0);
@@ -99,12 +99,14 @@ impl<P: Progress> Target<P> {
             self.for_each_chunk(job, |file, offset, want, len| {
                 job.image
                     .read_exact_at(&mut expected[..want], offset)
-                    .context("error reading from source")?;
-                file.read_exact_at(&mut buf[..len], offset)?;
-                anyhow::ensure!(
-                    expected[..want] == buf[..want],
-                    "Validation failed: mismatch between source and copy"
-                );
+                    .map_err(|why| ImageError::ReadError { why })?;
+                file.read_exact_at(&mut buf[..len], offset)
+                    .map_err(|why| DiskError::Verify { why })?;
+                if expected[..want] != buf[..want] {
+                    return Err(
+                        DiskError::VerifyMismatch { x: offset, y: offset + want as u64 }.into()
+                    );
+                }
                 Ok(())
             })?;
         }
@@ -121,7 +123,9 @@ impl<P: Progress> Target<P> {
         let mut offset = 0;
 
         while offset < job.image_size {
-            anyhow::ensure!(!job.cancel.load(Ordering::Relaxed), "cancelled");
+            if job.cancel.load(Ordering::Relaxed) {
+                return Err(DiskError::Killed.into());
+            }
             let want = CHUNK.min((job.image_size - offset) as usize);
             let len = want.next_multiple_of(ALIGN);
             f(&self.file, offset, want, len)?;
