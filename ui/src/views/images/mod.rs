@@ -8,13 +8,13 @@ use cosmic::{
     theme::spacing,
     widget,
 };
-use iso9660::ISO9660;
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::{
     collections::HashMap,
     fs::File,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
 };
 use url::Url;
@@ -516,7 +516,16 @@ async fn calculate_hash(path: &Path, algorithm: usize) -> std::io::Result<String
 }
 
 fn is_windows_iso(file: &File) -> bool {
-    ISO9660::new(file)
-        .map(|fs| fs.publisher_identifier() == "MICROSOFT CORPORATION")
-        .unwrap_or(false)
+    let mut sector = [0; 2048];
+    let mut offset = 16 * 2048;
+
+    while file.read_exact_at(&mut sector, offset).is_ok() && sector[1..7] == *b"CD001\x01" {
+        match sector[0] {
+            1 => return sector[318..446].trim_ascii_end() == b"MICROSOFT CORPORATION",
+            255 => break,
+            _ => offset += 2048,
+        }
+    }
+
+    false
 }
