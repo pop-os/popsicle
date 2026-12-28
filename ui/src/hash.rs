@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use digest::Digest;
-use hex_view::HexView;
 use std::io;
 use std::path::Path;
 use tokio::fs::File;
@@ -23,7 +22,7 @@ pub(crate) async fn hasher<H: Digest>(image: &Path) -> io::Result<String> {
         hasher.update(&buffer[..read]);
     }
 
-    Ok(format!("{:x}", HexView::from(hasher.finalize().as_slice())))
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 #[derive(Debug, Clone, Copy)]
