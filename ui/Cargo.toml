@@ -14,7 +14,7 @@ i18n-embed = { version = "0.16", features = [
 i18n-embed-fl = "0.10"
 open = "5.4.5"
 rust-embed = "8.13.0"
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "rt", "sync", "time"] }
 anyhow = "1.0.104"
 bytesize = "2.7.0"
 udisks2 = "0.4"
