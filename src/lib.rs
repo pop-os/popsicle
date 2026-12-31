@@ -1,8 +1,6 @@
 #[macro_use]
 extern crate thiserror;
 
-pub mod codec;
-
 mod task;
 
 pub use self::task::{Progress, process};
