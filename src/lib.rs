@@ -55,22 +55,22 @@ pub enum DiskError {
     Metadata { arg: Box<Path>, why: io::Error },
     #[error("unable to open disk '{}': {}", disk.display(), why)]
     Open { disk: Box<Path>, why: io::Error },
-    #[error("error writing disk '{}': {}", disk.display(), why)]
-    Write { disk: Box<Path>, why: io::Error },
+    #[error("error writing disk: {}", why)]
+    Write { why: io::Error },
     #[error("error writing disk '{}': reached EOF", disk.display())]
     WriteEOF { disk: Box<Path> },
-    #[error("unable to flush disk '{}': {}", disk.display(), why)]
-    Flush { disk: Box<Path>, why: io::Error },
+    #[error("unable to flush disk: {}", why)]
+    Flush { why: io::Error },
     #[error("error seeking disk '{}': seeked to {} instead of 0", disk.display(), invalid)]
     SeekInvalid { disk: Box<Path>, invalid: u64 },
-    #[error("error seeking disk '{}': {}", disk.display(), why)]
-    Seek { disk: Box<Path>, why: io::Error },
-    #[error("error verifying disk '{}': {}", disk.display(), why)]
-    Verify { disk: Box<Path>, why: io::Error },
+    #[error("error seeking disk: {}", why)]
+    Seek { why: io::Error },
+    #[error("error verifying disk: {}", why)]
+    Verify { why: io::Error },
     #[error("error verifying disk '{}': reached EOF", disk.display())]
     VerifyEOF { disk: Box<Path> },
-    #[error("error verifying disk '{}': mismatch at {}:{}", disk.display(), x, y)]
-    VerifyMismatch { disk: Box<Path>, x: usize, y: usize },
+    #[error("error verifying disk: mismatch at {}:{}", x, y)]
+    VerifyMismatch { x: u64, y: u64 },
 }
 
 pub struct MountEntry {
