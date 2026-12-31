@@ -7,7 +7,6 @@ mod task;
 
 pub use self::task::{Progress, process};
 
-use as_result::MapResult;
 use std::{
     fs::{File, OpenOptions, canonicalize, read_dir, read_to_string},
     io,
@@ -126,12 +125,20 @@ pub fn disks_from_args<D: Iterator<Item = Box<Path>>>(
                         mount.file
                     );
 
-                    Command::new("umount").arg(&mount.spec).status().map_result().map_err(
-                        |why| DiskError::UnmountCommand {
+                    Command::new("umount")
+                        .arg(&mount.spec)
+                        .status()
+                        .and_then(|status| {
+                            if status.success() {
+                                Ok(())
+                            } else {
+                                Err(io::Error::other(status.to_string()))
+                            }
+                        })
+                        .map_err(|why| DiskError::UnmountCommand {
                             path: PathBuf::from(&mount.spec).into_boxed_path(),
                             why,
-                        },
-                    )?;
+                        })?;
                 } else {
                     return Err(DiskError::AlreadyMounted {
                         arg: disk_arg,
