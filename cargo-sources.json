@@ -2813,19 +2813,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/futures_codec/futures_codec-0.5.0.crate",
-        "sha256": "ad004dd81205978a2bba6c566ed70535ccf88c0be34649e628186474603f43ca",
-        "dest": "cargo/vendor/futures_codec-0.5.0"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"ad004dd81205978a2bba6c566ed70535ccf88c0be34649e628186474603f43ca\", \"files\": {}}",
-        "dest": "cargo/vendor/futures_codec-0.5.0",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/gethostname/gethostname-1.1.0.crate",
         "sha256": "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8",
         "dest": "cargo/vendor/gethostname-1.1.0"
